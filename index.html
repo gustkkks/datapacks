@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GIF → Minecraft UV Flipbook</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0c0f;color:#eee;font-family:system-ui,sans-serif}.wrap{max-width:940px;margin:auto;padding:22px 15px 50px}.card{background:#15171c;border:1px solid #2d3038;border-radius:18px;padding:20px;margin:14px 0}h1{margin:0 0 8px}h2{font-size:18px;margin:0 0 14px}.muted{color:#a8acb6}.drop{display:block;text-align:center;border:2px dashed #4b505b;border-radius:15px;padding:42px 15px;cursor:pointer}.row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end}.field{display:flex;flex-direction:column;gap:6px}.field input,.field select{background:#0e1014;color:#fff;border:1px solid #383c45;border-radius:9px;padding:11px;width:100%}button{border:0;border-radius:10px;padding:12px 15px;background:#eee;color:#111;font-weight:700;cursor:pointer}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:15px}.stat{background:#0e1014;border-radius:10px;padding:12px;min-width:0}.stat span{display:block;color:#999;font-size:12px}.preview-wrap{overflow:auto;background:#0d0f13;border-radius:12px;padding:10px;text-align:center;max-height:420px}.preview{max-width:100%;height:auto;image-rendering:pixelated}.ok{color:#9be7ad;margin-top:12px}.err{color:#ff8e8e;margin-top:12px}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}.actions button{flex:1;min-width:150px}.note{font-size:13px;line-height:1.55;color:#b7bbc4;background:#101217;border:1px solid #30343d;border-radius:10px;padding:12px;margin-top:14px}code{color:#d6c5ff}@media(max-width:650px){.row{grid-template-columns:1fr 1fr}.row button{grid-column:1/-1}.stats{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body><div class="wrap">
+<div class="card"><h1>GIF → Minecraft UV Flipbook</h1><p class="muted">Conversor baseado no modelo AgnesInv: textura vertical + animação UV em sequência.</p></div>
+<div class="card"><label class="drop" id="drop"><input id="file" type="file" accept=".gif,image/gif" hidden><b>Selecionar GIF</b><br><span class="muted">ou arraste o GIF aqui</span></label><div id="message"></div></div>
+<div class="card" id="settings" hidden>
+<h2>Configuração dos frames</h2>
+<div class="row">
+<div class="field"><label>Largura do frame (px)</label><input id="w" type="number" min="1" value="352"></div>
+<div class="field"><label>Altura do frame (px)</label><input id="h" type="number" min="1" value="337"></div>
+<div class="field"><label>FPS</label><input id="fps" type="number" min="0.01" step="any" value="8"></div>
+<button id="generate">Gerar UV Flipbook</button>
+</div>
+<div class="stats">
+<div class="stat"><span>Frames do GIF</span><b id="count">—</b></div>
+<div class="stat"><span>Quadros exportados</span><b id="exportCount">—</b></div>
+<div class="stat"><span>Dimensão por frame</span><b id="dims">—</b></div>
+<div class="stat"><span>Textura final</span><b id="output">—</b></div>
+</div>
+<div class="note"><b>Formato usado:</b> cada quadro ocupa uma faixa vertical. O arquivo UV usa <code>"anim_type":"uv"</code>, <code>"from":"$uv_frame"</code>, <code>"to":"$uv_frame"</code> e uma sequência <code>next</code> que volta ao primeiro quadro. A duração é calculada por 1 ÷ FPS. Este é o formato observado no AgnesInv enviado.</div>
+</div>
+<div class="card" id="result" hidden><h2>Prévia da textura vertical</h2><div class="preview-wrap"><canvas id="canvas" class="preview"></canvas></div><p class="muted" id="details"></p><div class="actions"><button id="downloadPng">Baixar PNG</button><button id="downloadUidx">Baixar configuração UV (.uidx)</button><button id="downloadGlobals">Baixar variáveis globais (.json)</button></div></div>
+</div>
+<script type="module">
+import {parseGIF,decompressFrames} from "https://esm.sh/gifuct-js@2.1.2";
+const $=id=>document.getElementById(id),file=$("file"),drop=$("drop"),settings=$("settings"),result=$("result"),message=$("message"),canvas=$("canvas"),ctx=canvas.getContext("2d");
+let frames=[],name="flipbook",uidxText="",globalsText="";
+const make=(w,h)=>{const c=document.createElement("canvas");c.width=w;c.height=h;return c};
+function msg(t,ok=false){message.className=ok?"ok":"err";message.textContent=t}
+function saveBlob(blob,filename){const u=URL.createObjectURL(blob),a=document.createElement("a");a.href=u;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1200)}
+drop.onclick=()=>file.click();
+drop.ondragover=e=>{e.preventDefault();drop.style.borderColor="#aaa"};
+drop.ondragleave=()=>drop.style.borderColor="";
+drop.ondrop=e=>{e.preventDefault();drop.style.borderColor="";if(e.dataTransfer.files[0])read(e.dataTransfer.files[0])};
+file.onchange=e=>{if(e.target.files[0])read(e.target.files[0])};
+
+async function read(f){
+ settings.hidden=true;result.hidden=true;frames=[];msg("");
+ try{
+  if(!/\.gif$/i.test(f.name)&&f.type!=="image/gif")throw Error("Selecione um arquivo GIF.");
+  const buffer=await f.arrayBuffer(),gif=parseGIF(buffer),decoded=decompressFrames(gif,true);
+  if(!decoded.length)throw Error("Nenhum frame encontrado.");
+  const W=gif.lsd.width,H=gif.lsd.height,work=make(W,H),wc=work.getContext("2d");
+  wc.clearRect(0,0,W,H);let previous=null,restore=null;
+  for(const fr of decoded){
+   if(previous){
+    if(previous.disposalType===2)wc.clearRect(previous.dims.left,previous.dims.top,previous.dims.width,previous.dims.height);
+    else if(previous.disposalType===3&&restore){wc.clearRect(0,0,W,H);wc.drawImage(restore,0,0)}
+   }
+   restore=null;
+   if(fr.disposalType===3){restore=make(W,H);restore.getContext("2d").drawImage(work,0,0)}
+   const patch=make(fr.dims.width,fr.dims.height),pc=patch.getContext("2d");
+   pc.putImageData(new ImageData(fr.patch,fr.dims.width,fr.dims.height),0,0);
+   wc.drawImage(patch,fr.dims.left,fr.dims.top);
+   const full=make(W,H);full.getContext("2d").drawImage(work,0,0);frames.push(full);previous=fr;
+  }
+  name=f.name.replace(/\.gif$/i,"");
+  $("w").value=W;$("h").value=H;$("count").textContent=frames.length;
+  $("exportCount").textContent=frames.length;$("dims").textContent=`${W} × ${H}`;
+  settings.hidden=false;msg(`GIF carregado: ${frames.length} quadro(s), ${W} × ${H}px.`,true);
+ }catch(e){console.error(e);msg("Não foi possível ler este GIF: "+(e.message||"arquivo inválido"))}
+}
+function downloadText(text,type,filename){saveBlob(new Blob([text],{type}),filename)}
+$("generate").onclick=()=>{
+ const W=+$("w").value,H=+$("h").value,FPS=+$("fps").value;
+ if(!frames.length||!Number.isInteger(W)||!Number.isInteger(H)||W<1||H<1||!Number.isFinite(FPS)||FPS<=0){msg("Confira largura, altura e FPS. O FPS precisa ser maior que zero.");return}
+ const totalH=H*frames.length;
+ canvas.width=W;canvas.height=totalH;ctx.clearRect(0,0,W,totalH);
+ ctx.imageSmoothingEnabled=false;
+ frames.forEach((f,i)=>ctx.drawImage(f,0,i*H,W,H));
+ const ns="custom_inventory_uv",base="inventory_uv_base",duration=(1/FPS).toFixed(8);
+ const obj={
+  namespace:ns,
+  inventory_uv_base:{anim_type:"uv",duration:Number(duration),next:"$next_frame",from:"$uv_frame",to:"$uv_frame"}
+ };
+ frames.forEach((_,i)=>{
+  const id=String(i+1).padStart(2,"0"),next=String((i+1)%frames.length+1).padStart(2,"0");
+  obj[`${id}@${ns}.inventory_uv_base`]={"$uv_frame":[0,i*H],"$next_frame":`@${ns}.${next}`};
+ });
+ uidxText=JSON.stringify(obj,null,2);
+ globalsText=JSON.stringify({"$inventory_base_resolution":[W,H]},null,2);
+ $("output").textContent=`${W} × ${totalH}`;
+ $("details").textContent=`${frames.length} frames • ${W}×${H}px por frame • ${FPS} FPS • duração: ${duration}s por quadro • textura vertical: ${W}×${totalH}px`;
+ result.hidden=false;msg("Flipbook e configuração UV gerados.",true);
+};
+$("downloadPng").onclick=()=>canvas.toBlob(b=>saveBlob(b,`${name}_uv_${frames.length}frames.png`),"image/png");
+$("downloadUidx").onclick=()=>downloadText(uidxText,"application/json",`${name}_inventory_uv.uidx`);
+$("downloadGlobals").onclick=()=>downloadText(globalsText,"application/json",`${name}_global_variables.json`);
+</script></body></html>
